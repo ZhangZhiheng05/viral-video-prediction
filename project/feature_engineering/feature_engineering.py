@@ -15,6 +15,8 @@ import pandas as pd
 import numpy as np
 import re
 import os
+import json
+from datetime import datetime
 from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 
@@ -517,6 +519,114 @@ def define_label(df, views_col='views', threshold_percentile=80,
     print(f"爆款视频: {label.sum():,} 条 ({label.mean()*100:.1f}%)")
     print(f"非爆款视频: {(label == 0).sum():,} 条 ({(1-label.mean())*100:.1f}%)")
     return label
+
+
+def define_bilibili_viral_label(df, views_col='final_view_count', threshold_percentile=80):
+    """基于最终播放量分位数定义 B站时间序列爆款标签。"""
+    threshold = df[views_col].quantile(threshold_percentile / 100.0)
+    label = (df[views_col] >= threshold).astype(int)
+    print(f"B站时间序列爆款阈值: {threshold:,.0f} 次播放")
+    print(f"爆款视频: {label.sum():,} 条 ({label.mean()*100:.1f}%)")
+    print(f"非爆款视频: {(label == 0).sum():,} 条 ({(1-label.mean())*100:.1f}%)")
+    return label, threshold
+
+
+def _load_series(value):
+    if isinstance(value, str):
+        return [float(v) for v in json.loads(value)]
+    if isinstance(value, list):
+        return [float(v) for v in value]
+    return []
+
+
+def _value_at_or_before(times, values, cutoff):
+    valid = [(t, v) for t, v in zip(times, values) if t <= cutoff]
+    if not valid:
+        return values[0]
+    return valid[-1][1]
+
+
+def _window_velocity(times, values, start, end):
+    if end <= start:
+        return 0.0
+    start_value = _value_at_or_before(times, values, start)
+    end_value = _value_at_or_before(times, values, end)
+    return max(end_value - start_value, 0.0) / ((end - start) / 3600.0)
+
+
+def run_bilibili_timeseries_feature_engineering(df, early_hours=24, threshold_percentile=80):
+    """使用早期播放/弹幕/评论走势预测最终是否爆款。"""
+    rows = []
+    valid_indices = []
+    window_seconds = early_hours * 3600
+
+    for idx, row in df.iterrows():
+        times = _load_series(row['time_series'])
+        views = _load_series(row['view_series'])
+        danmaku = _load_series(row['danmaku_series'])
+        replies = _load_series(row['reply_series'])
+        length = min(len(times), len(views), len(danmaku), len(replies))
+        if length < 2:
+            continue
+
+        times = times[:length]
+        views = views[:length]
+        danmaku = danmaku[:length]
+        replies = replies[:length]
+        start = times[0]
+        cutoff = start + window_seconds
+        if times[-1] < cutoff:
+            continue
+
+        first_view = views[0]
+        first_danmaku = danmaku[0]
+        first_reply = replies[0]
+        view_at_window = _value_at_or_before(times, views, cutoff)
+        danmaku_at_window = _value_at_or_before(times, danmaku, cutoff)
+        reply_at_window = _value_at_or_before(times, replies, cutoff)
+        view_delta = max(view_at_window - first_view, 0.0)
+        danmaku_delta = max(danmaku_at_window - first_danmaku, 0.0)
+        reply_delta = max(reply_at_window - first_reply, 0.0)
+        half = start + window_seconds / 2
+        first_half_velocity = _window_velocity(times, views, start, half)
+        second_half_velocity = _window_velocity(times, views, half, cutoff)
+        early_points = sum(1 for t in times if t <= cutoff)
+        publish_dt = datetime.fromtimestamp(start)
+
+        rows.append({
+            'views_at_24h': view_at_window,
+            'danmaku_at_24h': danmaku_at_window,
+            'reply_at_24h': reply_at_window,
+            'view_delta_24h': view_delta,
+            'danmaku_delta_24h': danmaku_delta,
+            'reply_delta_24h': reply_delta,
+            'log_views_at_24h': np.log1p(view_at_window),
+            'log_view_delta_24h': np.log1p(view_delta),
+            'views_per_hour_24h': view_delta / early_hours,
+            'danmaku_per_hour_24h': danmaku_delta / early_hours,
+            'reply_per_hour_24h': reply_delta / early_hours,
+            'view_acceleration_24h': second_half_velocity - first_half_velocity,
+            'danmaku_view_ratio_24h': danmaku_at_window / (view_at_window + 1),
+            'reply_view_ratio_24h': reply_at_window / (view_at_window + 1),
+            'reply_danmaku_ratio_24h': reply_at_window / (danmaku_at_window + 1),
+            'early_observation_points': early_points,
+            'observation_hours_total': row.get('observation_hours', 0),
+            'series_len': row.get('series_len', 0),
+            'start_hour': publish_dt.hour,
+            'start_dayofweek': publish_dt.weekday(),
+            'start_is_weekend': int(publish_dt.weekday() >= 5),
+            'start_is_prime_time': int(18 <= publish_dt.hour <= 23),
+        })
+        valid_indices.append(idx)
+
+    features = pd.DataFrame(rows, index=valid_indices).fillna(0)
+    aligned_df = df.loc[valid_indices].copy()
+    labels, threshold = define_bilibili_viral_label(
+        aligned_df, threshold_percentile=threshold_percentile
+    )
+    labels.index = features.index
+    print(f"B站时间序列特征矩阵: {features.shape[0]} 行 x {features.shape[1]} 列")
+    return features, labels, {'viral_threshold': threshold, 'early_hours': early_hours}
 
 
 def build_feature_matrix(*feature_dfs):

@@ -22,14 +22,22 @@ Thumbs.db
 
 # Large raw datasets and generated intermediates
 youtube/
+Universal-Scaling-behaviour-and-Hawkes-process-of-videos-views-on-Bilibili.com/
 project/output/youtube_processed.csv
 project/output/bilibili_processed.csv
+project/output/bilibili_timeseries_processed.csv
+project/output/bilibili_timeseries_features_24h.csv
 project/output/business_predictions.csv
 project/output/figures_fixed/
 
-# Presentation / paper drafts not needed for code review
+# Presentation / paper drafts not needed for portfolio review
 max.pptx
+*.pptx
 project/output/*.docx
+project/output/paper_text.txt
+project/output/paper_unpacked/
+project/generate_class_ppt.py
+project/generate_paper.py
 project/create_final_docx.py
 project/create_presentation.py
 project/create_user_ppt_optimized.py

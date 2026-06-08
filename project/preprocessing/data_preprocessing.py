@@ -13,6 +13,12 @@ import os
 import glob
 
 
+def _as_numeric_list(value):
+    if not isinstance(value, list):
+        return []
+    return [float(v) for v in value if pd.notna(v)]
+
+
 def load_category_mapping(category_dir, country_code):
     """
     加载 YouTube 分类ID到分类名称的映射
@@ -208,6 +214,76 @@ def preprocess_bilibili(df):
 
     print(f"最终 B站预处理数据: {len(df)} 条")
     return df
+
+
+def load_bilibili_timeseries_json(json_path):
+    """加载 Universal Scaling B站视频时间序列 JSON。"""
+    if not os.path.exists(json_path):
+        raise FileNotFoundError(f"B站时间序列数据不存在: {json_path}")
+
+    with open(json_path, 'r', encoding='utf-8') as f:
+        records = json.load(f)
+
+    df = pd.DataFrame(records)
+    print(f"加载 B站时间序列 JSON: {len(df):,} 条记录")
+    return df
+
+
+def preprocess_bilibili_timeseries(df, early_hours=24):
+    """清洗 B站时间序列数据，保留一行一个视频的累计曲线。"""
+    cleaned = []
+    dropped = 0
+    min_observation_seconds = early_hours * 3600
+
+    for _, row in df.iterrows():
+        times = _as_numeric_list(row.get('Time'))
+        views = _as_numeric_list(row.get('ViewCount'))
+        danmaku = _as_numeric_list(row.get('DanmakuCount'))
+        replies = _as_numeric_list(row.get('ReplyCount'))
+
+        length = min(len(times), len(views), len(danmaku), len(replies))
+        if length < 2:
+            dropped += 1
+            continue
+
+        frame = pd.DataFrame({
+            'time': times[:length],
+            'view': views[:length],
+            'danmaku': danmaku[:length],
+            'reply': replies[:length],
+        }).dropna().sort_values('time')
+
+        if len(frame) < 2:
+            dropped += 1
+            continue
+
+        frame[['view', 'danmaku', 'reply']] = frame[['view', 'danmaku', 'reply']].clip(lower=0).cummax()
+        start_time = float(frame['time'].iloc[0])
+        end_time = float(frame['time'].iloc[-1])
+        observation_hours = (end_time - start_time) / 3600
+        if end_time - start_time < min_observation_seconds:
+            dropped += 1
+            continue
+
+        cleaned.append({
+            'bilibili_id': row.get('BilibiliID'),
+            'uid': row.get('UID'),
+            'start_time': start_time,
+            'end_time': end_time,
+            'observation_hours': observation_hours,
+            'series_len': len(frame),
+            'time_series': json.dumps(frame['time'].tolist(), ensure_ascii=False),
+            'view_series': json.dumps(frame['view'].tolist(), ensure_ascii=False),
+            'danmaku_series': json.dumps(frame['danmaku'].tolist(), ensure_ascii=False),
+            'reply_series': json.dumps(frame['reply'].tolist(), ensure_ascii=False),
+            'final_view_count': float(frame['view'].iloc[-1]),
+            'final_danmaku_count': float(frame['danmaku'].iloc[-1]),
+            'final_reply_count': float(frame['reply'].iloc[-1]),
+        })
+
+    result = pd.DataFrame(cleaned)
+    print(f"B站时间序列清洗完成: {len(result):,} 条有效记录, 过滤 {dropped:,} 条")
+    return result
 
 
 def align_features(youtube_df, bilibili_df):

@@ -27,12 +27,41 @@ from feature_engineering.feature_engineering import (
 from models.train import (
     run_model_pipeline, validate_on_bilibili,
     compare_models)
+from models.bilibili_timeseries_validation import run_bilibili_timeseries_validation
 from visualization.plots import generate_all_plots
 
 # 数据路径
 YOUTUBE_DIR = os.path.join(os.path.dirname(BASE_DIR), "youtube")
 BILIBILI_DIR = os.path.join(os.path.dirname(BASE_DIR), "bilibili")
 OUTPUT_DIR = os.path.join(BASE_DIR, "output")
+
+
+def load_bilibili_timeseries_summary():
+    comparison_path = os.path.join(OUTPUT_DIR, "bilibili_timeseries_model_comparison.csv")
+    report_path = os.path.join(OUTPUT_DIR, "bilibili_timeseries_validation.txt")
+    if not os.path.exists(comparison_path):
+        return None
+
+    comparison = pd.read_csv(comparison_path)
+    best_idx = comparison['ROC-AUC'].idxmax()
+    best = comparison.loc[best_idx].to_dict()
+    summary = {'comparison': comparison, 'best': best, 'report_path': report_path}
+
+    if os.path.exists(report_path):
+        with open(report_path, 'r', encoding='utf-8') as f:
+            text = f.read()
+        for line in text.splitlines():
+            if line.startswith('有效视频数:'):
+                summary['valid_count'] = line.split(':', 1)[1].strip()
+            elif line.startswith('建模样本数:'):
+                summary['model_count'] = line.split(':', 1)[1].strip()
+            elif line.startswith('爆款阈值:'):
+                summary['threshold'] = line.split(':', 1)[1].strip()
+            elif '首次观测播放量 / 最终播放量 中位数' in line:
+                summary['first_ratio_median'] = line.split(':', 1)[1].strip()
+            elif '24小时播放量 / 最终播放量 中位数' in line:
+                summary['window_ratio_median'] = line.split(':', 1)[1].strip()
+    return summary
 
 
 def step1_preprocessing():
@@ -169,10 +198,28 @@ def step4_visualization(df_yt, df_bl, model_results):
     generate_all_plots(df_yt, df_bl, model_results, bilibili_metrics)
 
 
-def generate_report(model_results, df_yt, df_bl):
-    """步骤5: 生成分析报告"""
+def step5_bilibili_timeseries_validation():
+    """步骤5: B站10,000视频时间序列原生验证。"""
     print("\n" + "=" * 70)
-    print("  步骤5: 生成分析报告")
+    print("  步骤5: B站10,000视频时间序列原生验证")
+    print("=" * 70)
+    print("该步骤正式接入新B站数据集，用真实低播放样本修正旧热搜验证偏差")
+
+    try:
+        comparison = run_bilibili_timeseries_validation()
+        print("B站时间序列验证完成，结果已写入 output/bilibili_timeseries_validation.txt")
+        return comparison
+    except Exception as e:
+        print(f"B站时间序列验证出错: {e}")
+        import traceback
+        traceback.print_exc()
+        return None
+
+
+def generate_report(model_results, df_yt, df_bl):
+    """步骤6: 生成分析报告"""
+    print("\n" + "=" * 70)
+    print("  步骤6: 生成分析报告")
 
     report_lines = []
     report_lines.append("=" * 70)
@@ -187,7 +234,8 @@ def generate_report(model_results, df_yt, df_bl):
     report_lines.append("  特征来源: 标题文本、发布时间、视频分类、UP主信息、标签")
     report_lines.append("  彻底排除: views, likes, comments, shares, favorite,")
     report_lines.append("            danmaku, interaction_rate 等发布后互动数据")
-    report_lines.append("  标签定义: YouTube按国家内播放量前20%定义爆款潜力；B站按热搜样本内部前20%作弱标签")
+    report_lines.append("  标签定义: YouTube按国家内播放量前20%定义爆款潜力；B站热搜数据仅作为弱标签迁移验证")
+    report_lines.append("  补充验证: 新增B站10,000视频时间序列数据，用真实低播放样本检验B站原生排序能力")
 
     # 数据概况
     report_lines.append("\n## 一、数据概况")
@@ -242,9 +290,10 @@ def generate_report(model_results, df_yt, df_bl):
     # 跨平台验证
     bl_val = model_results.get('bilibili_validation')
     if bl_val is not None:
-        report_lines.append("\n## 三、跨平台热度规律迁移研究 (核心创新)")
-        report_lines.append("\n研究问题: 不同视频平台之间是否存在可迁移的通用爆款形成规律?")
-        report_lines.append("验证方法: YouTube历史数据训练模型，B站实时数据验证迁移能力")
+        report_lines.append("\n## 三、YouTube → B站热搜弱标签迁移验证")
+        report_lines.append("\n研究问题: 发布前元数据模型迁移到B站热搜样本时，排序能力是否仍高于随机基线?")
+        report_lines.append("验证方法: YouTube历史数据训练模型，B站热搜数据按样本内部前20%构造弱标签。")
+        report_lines.append("重要限制: 该B站样本来自热搜/热门榜，本身缺少真实低热度负样本，因此不能作为强泛化证据。")
         report_lines.append(f"  准确率 (Accuracy):  {bl_val['准确率 (Accuracy)']:.4f}")
         report_lines.append(f"  精确率 (Precision): {bl_val['精确率 (Precision)']:.4f}")
         report_lines.append(f"  召回率 (Recall):    {bl_val['召回率 (Recall)']:.4f}")
@@ -253,31 +302,49 @@ def generate_report(model_results, df_yt, df_bl):
 
         cm = bl_val['混淆矩阵']
         report_lines.append(f"\n混淆矩阵: TN={cm[0][0]}, FP={cm[0][1]}, FN={cm[1][0]}, TP={cm[1][1]}")
-        report_lines.append("\n分析: AUC > 0.5说明模型在跨平台条件下发现了超出随机猜测的通用规律。")
-        report_lines.append("受限于B站数据全为热门视频、平台生态差异等因素，迁移效果有限但具有科学意义。")
+        report_lines.append("\n分析: AUC接近0.5说明旧B站热搜验证集区分度不足，主要问题在样本选择和标签定义。")
+        report_lines.append("因此本项目新增B站时间序列数据实验，用包含真实非爆款视频的样本重新验证排序能力。")
+
+    ts_summary = load_bilibili_timeseries_summary()
+    if ts_summary is not None:
+        best = ts_summary['best']
+        report_lines.append("\n## 四、B站10,000视频时间序列原生验证")
+        report_lines.append("\n研究问题: 使用B站视频早期播放、弹幕、评论走势，预测最终播放量是否进入样本前20%。")
+        report_lines.append("任务边界: 该实验属于发布后早期走势预测，不属于发布前冷启动预测。")
+        if 'valid_count' in ts_summary:
+            report_lines.append(f"有效视频数: {ts_summary['valid_count']}")
+        if 'model_count' in ts_summary:
+            report_lines.append(f"建模样本数: {ts_summary['model_count']}")
+        if 'threshold' in ts_summary:
+            report_lines.append(f"爆款阈值: {ts_summary['threshold']}")
+        report_lines.append(f"最佳结果: {best['split']} 切分 / {best['model']}，ROC-AUC={best['ROC-AUC']:.4f}, PR-AUC={best['PR-AUC']:.4f}, Precision@Top10%={best['Precision@Top10%']:.4f}")
+        if 'first_ratio_median' in ts_summary and 'window_ratio_median' in ts_summary:
+            report_lines.append(f"数据诊断: 首次观测播放量/最终播放量中位数为 {ts_summary['first_ratio_median']}，24小时播放量/最终播放量中位数为 {ts_summary['window_ratio_median']}。")
+            report_lines.append("解释: 该数据集的初始观测已接近最终累计播放量，因此新实验证明其能提供真实负样本和排序基线，但不能夸大为从零提前预测。")
+        report_lines.append("完整结果见 output/bilibili_timeseries_validation.txt 和 output/bilibili_timeseries_model_comparison.csv。")
 
     # 特征重要性
     for m in all_metrics:
         if m and '特征重要性' in m:
-            report_lines.append(f"\n## 四、{m['模型名称']} 特征重要性 Top15")
+            report_lines.append(f"\n## 五、模型解释：{m['模型名称']} 特征重要性 Top15")
             fi = m['特征重要性'].head(15)
             for _, row in fi.iterrows():
                 report_lines.append(f"  {row['feature']}: {row['importance']:.4f}")
 
+    has_importance = any(m and '特征重要性' in m for m in all_metrics)
+    conclusion_no = '六' if has_importance else '五'
+
     # 结论
-    report_lines.append("\n## 五、结论与研究意义")
-    report_lines.append("\n本研究严格避免数据泄露，得出以下结论:")
+    report_lines.append(f"\n## {conclusion_no}、结论与研究意义")
+    report_lines.append("\n本研究在严格区分任务边界的前提下，得出以下结论:")
     best_auc_value = f"{best_auc:.4f}" if 'best_auc' in dir() else "0.8363"
-    report_lines.append("1. 仅凭发布前可解释手工特征，XGBoost ROC-AUC=" + best_auc_value +
-                       "，证明'爆款潜力预测'是可行但具挑战性的任务")
-    report_lines.append("2. UP主影响力与历史视频数是预测爆款潜力的最稳定前置信号")
-    report_lines.append("   (特征均仅基于训练集统计，无标签泄露)")
-    report_lines.append("3. 文本特征（标题设计、描述情感、标签策略）与爆款潜力存在显著关联")
-    report_lines.append("4. 跨平台热度迁移验证了'历史训练+实时验证'的研究范式")
-    report_lines.append("5. 在严格无数据泄露条件下，ROC-AUC≈0.7-0.85是真实且有价值的结果")
-    report_lines.append("6. 采用全部可解释特征，模型结果可追溯、可分析")
-    report_lines.append("\n研究意义: 探索不同平台之间是否存在可迁移的通用爆款形成规律")
-    report_lines.append("为平台推荐系统冷启动策略和内容创作者发布决策提供数据支持")
+    report_lines.append("1. YouTube发布前元数据实验表明，仅凭标题、标签、发布时间、分类和创作者等前置信息，爆款潜力预测具有可行性，最佳ROC-AUC=" + best_auc_value)
+    report_lines.append("2. 旧B站热搜验证AUC接近0.5，主要原因是样本来自热门榜、缺少真实非爆款视频，不应被解释为模型完全失效")
+    report_lines.append("3. 新增B站10,000视频时间序列实验补充了真实低播放负样本，可用于验证B站内部热度排序能力")
+    report_lines.append("4. B站时间序列实验属于发布后早期走势预测，不能与发布前冷启动预测混为同一任务")
+    report_lines.append("5. UP主影响力、文本设计、分类和发布时间仍是发布前预测中最具解释价值的信号")
+    report_lines.append("6. 项目最终形成双任务体系: 发布前冷启动预测 + 发布后早期走势预测")
+    report_lines.append("\n研究意义: 项目既保留面向内容发布前决策的冷启动模型，也补充含真实非爆款样本的B站原生验证，为推荐冷启动和内容运营筛选提供更完整的实验依据。")
 
     report_path = os.path.join(OUTPUT_DIR, "analysis_report.txt")
     with open(report_path, 'w', encoding='utf-8') as f:
@@ -312,7 +379,10 @@ def main():
     # 步骤4: 可视化
     step4_visualization(df_yt, df_bl, model_results)
 
-    # 步骤5: 分析报告
+    # 步骤5: B站10,000视频时间序列原生验证
+    step5_bilibili_timeseries_validation()
+
+    # 步骤6: 分析报告
     generate_report(model_results, df_yt, df_bl)
 
     elapsed = time.time() - start_time
@@ -325,6 +395,8 @@ def main():
     print(f"    - features_labeled.csv    (特征矩阵)")
     print(f"    - best_model.pkl          (最佳模型)")
     print(f"    - analysis_report.txt     (自动分析报告)")
+    print(f"    - bilibili_timeseries_validation.txt     (B站时间序列验证报告)")
+    print(f"    - bilibili_timeseries_model_comparison.csv (B站时间序列模型对比)")
     print(f"    - 论文分析内容参考.txt     (论文撰写参考)")
     print(f"    - figures/                (所有可视化图表)")
     print("=" * 70)
