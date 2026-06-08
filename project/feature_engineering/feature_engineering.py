@@ -554,11 +554,12 @@ def _window_velocity(times, values, start, end):
     return max(end_value - start_value, 0.0) / ((end - start) / 3600.0)
 
 
-def run_bilibili_timeseries_feature_engineering(df, early_hours=24, threshold_percentile=80):
-    """使用早期播放/弹幕/评论走势预测最终是否爆款。"""
+def run_bilibili_timeseries_feature_engineering(df, early_hours=1, threshold_percentile=80):
+    """使用早期增长形状和互动比例预测最终是否爆款，避免直接使用播放绝对值。"""
     rows = []
     valid_indices = []
     window_seconds = early_hours * 3600
+    suffix = f"{int(early_hours)}h" if float(early_hours).is_integer() else f"{early_hours}h"
 
     for idx, row in df.iterrows():
         times = _load_series(row['time_series'])
@@ -594,24 +595,15 @@ def run_bilibili_timeseries_feature_engineering(df, early_hours=24, threshold_pe
         publish_dt = datetime.fromtimestamp(start)
 
         rows.append({
-            'views_at_24h': view_at_window,
-            'danmaku_at_24h': danmaku_at_window,
-            'reply_at_24h': reply_at_window,
-            'view_delta_24h': view_delta,
-            'danmaku_delta_24h': danmaku_delta,
-            'reply_delta_24h': reply_delta,
-            'log_views_at_24h': np.log1p(view_at_window),
-            'log_view_delta_24h': np.log1p(view_delta),
-            'views_per_hour_24h': view_delta / early_hours,
-            'danmaku_per_hour_24h': danmaku_delta / early_hours,
-            'reply_per_hour_24h': reply_delta / early_hours,
-            'view_acceleration_24h': second_half_velocity - first_half_velocity,
-            'danmaku_view_ratio_24h': danmaku_at_window / (view_at_window + 1),
-            'reply_view_ratio_24h': reply_at_window / (view_at_window + 1),
-            'reply_danmaku_ratio_24h': reply_at_window / (danmaku_at_window + 1),
+            f'view_growth_rate_{suffix}': view_delta / (first_view + 1),
+            f'danmaku_growth_rate_{suffix}': danmaku_delta / (first_danmaku + 1),
+            f'reply_growth_rate_{suffix}': reply_delta / (first_reply + 1),
+            f'view_velocity_change_rate_{suffix}': (second_half_velocity - first_half_velocity) / (first_half_velocity + 1),
+            f'danmaku_view_ratio_{suffix}': danmaku_at_window / (view_at_window + 1),
+            f'reply_view_ratio_{suffix}': reply_at_window / (view_at_window + 1),
+            f'reply_danmaku_ratio_{suffix}': reply_at_window / (danmaku_at_window + 1),
+            f'interaction_growth_per_view_growth_{suffix}': (danmaku_delta + reply_delta) / (view_delta + 1),
             'early_observation_points': early_points,
-            'observation_hours_total': row.get('observation_hours', 0),
-            'series_len': row.get('series_len', 0),
             'start_hour': publish_dt.hour,
             'start_dayofweek': publish_dt.weekday(),
             'start_is_weekend': int(publish_dt.weekday() >= 5),
@@ -619,14 +611,15 @@ def run_bilibili_timeseries_feature_engineering(df, early_hours=24, threshold_pe
         })
         valid_indices.append(idx)
 
-    features = pd.DataFrame(rows, index=valid_indices).fillna(0)
+    features = pd.DataFrame(rows, index=valid_indices).fillna(0).replace([np.inf, -np.inf], 0)
     aligned_df = df.loc[valid_indices].copy()
     labels, threshold = define_bilibili_viral_label(
         aligned_df, threshold_percentile=threshold_percentile
     )
     labels.index = features.index
     print(f"B站时间序列特征矩阵: {features.shape[0]} 行 x {features.shape[1]} 列")
-    return features, labels, {'viral_threshold': threshold, 'early_hours': early_hours}
+    print("非泄露特征方案: 不使用 views_at_window、log_views、views_per_hour 等播放绝对规模特征")
+    return features, labels, {'viral_threshold': threshold, 'early_hours': early_hours, 'feature_policy': 'ratio_only_no_absolute_views'}
 
 
 def build_feature_matrix(*feature_dfs):

@@ -43,8 +43,12 @@ def load_bilibili_timeseries_summary():
         return None
 
     comparison = pd.read_csv(comparison_path)
-    best_idx = comparison['ROC-AUC'].idxmax()
-    best = comparison.loc[best_idx].to_dict()
+    if 'split' in comparison.columns and (comparison['split'] == 'time').any():
+        pool = comparison[comparison['split'] == 'time']
+    else:
+        pool = comparison
+    best_idx = pool['ROC-AUC'].idxmax()
+    best = pool.loc[best_idx].to_dict()
     summary = {'comparison': comparison, 'best': best, 'report_path': report_path}
 
     if os.path.exists(report_path):
@@ -59,7 +63,7 @@ def load_bilibili_timeseries_summary():
                 summary['threshold'] = line.split(':', 1)[1].strip()
             elif '首次观测播放量 / 最终播放量 中位数' in line:
                 summary['first_ratio_median'] = line.split(':', 1)[1].strip()
-            elif '24小时播放量 / 最终播放量 中位数' in line:
+            elif '小时播放量 / 最终播放量 中位数' in line:
                 summary['window_ratio_median'] = line.split(':', 1)[1].strip()
     return summary
 
@@ -309,7 +313,7 @@ def generate_report(model_results, df_yt, df_bl):
     if ts_summary is not None:
         best = ts_summary['best']
         report_lines.append("\n## 四、B站10,000视频时间序列原生验证")
-        report_lines.append("\n研究问题: 使用B站视频早期播放、弹幕、评论走势，预测最终播放量是否进入样本前20%。")
+        report_lines.append("\n研究问题: 使用B站视频早期1小时的增长率、互动比例和速度变化，预测最终播放量是否进入样本前20%。")
         report_lines.append("任务边界: 该实验属于发布后早期走势预测，不属于发布前冷启动预测。")
         if 'valid_count' in ts_summary:
             report_lines.append(f"有效视频数: {ts_summary['valid_count']}")
@@ -319,8 +323,8 @@ def generate_report(model_results, df_yt, df_bl):
             report_lines.append(f"爆款阈值: {ts_summary['threshold']}")
         report_lines.append(f"最佳结果: {best['split']} 切分 / {best['model']}，ROC-AUC={best['ROC-AUC']:.4f}, PR-AUC={best['PR-AUC']:.4f}, Precision@Top10%={best['Precision@Top10%']:.4f}")
         if 'first_ratio_median' in ts_summary and 'window_ratio_median' in ts_summary:
-            report_lines.append(f"数据诊断: 首次观测播放量/最终播放量中位数为 {ts_summary['first_ratio_median']}，24小时播放量/最终播放量中位数为 {ts_summary['window_ratio_median']}。")
-            report_lines.append("解释: 该数据集的初始观测已接近最终累计播放量，因此新实验证明其能提供真实负样本和排序基线，但不能夸大为从零提前预测。")
+            report_lines.append(f"数据诊断: 首次观测播放量/最终播放量中位数为 {ts_summary['first_ratio_median']}，1小时播放量/最终播放量中位数为 {ts_summary['window_ratio_median']}。")
+            report_lines.append("解释: 该数据集的初始观测已接近最终累计播放量，因此实验主动去掉播放绝对值，仅保留增长率和互动比例作为趋势形状特征。")
         report_lines.append("完整结果见 output/bilibili_timeseries_validation.txt 和 output/bilibili_timeseries_model_comparison.csv。")
 
     # 特征重要性

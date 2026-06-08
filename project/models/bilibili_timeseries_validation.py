@@ -166,23 +166,23 @@ def _build_report(processed, feature_data, comparison, metadata, random_parts, t
     first_ratio = pd.Series(first_ratios)
     window_ratio = pd.Series(window_ratios)
     lines = []
-    lines.append('B站 10,000 视频时间序列原生验证报告')
+    lines.append('B站 1 小时增长率时间序列原生验证报告')
     lines.append('=' * 70)
-    lines.append('任务定义: 使用视频发布后前 24 小时的播放、弹幕、评论走势，预测其最终是否进入样本播放量前 20%。')
-    lines.append('说明: 该实验用于补足旧 B站热搜验证缺少真实非爆款样本的问题，不属于纯发布前预测。')
+    lines.append(f'任务定义: 使用视频发布后前 {metadata["early_hours"]} 小时的增长率、互动比例和速度变化，预测其最终是否进入样本播放量前 20%。')
+    lines.append('说明: 该实验用于补足旧 B站热搜验证缺少真实非爆款样本的问题；当前版本不使用播放量绝对值，避免把几乎等于最终播放量的特征输入模型。')
     lines.append('')
     lines.append(f'有效视频数: {len(processed):,}')
     lines.append(f'建模样本数: {len(feature_data):,}')
-    lines.append(f'早期窗口: {metadata["early_hours"]} 小时')
+    lines.append(f'早期窗口: {metadata["early_hours"]} 小时（仅趋势形状，不含播放绝对值）')
     lines.append(f'爆款阈值: final_view_count >= {metadata["viral_threshold"]:,.0f}')
     lines.append(f'正样本数: {int(feature_data["label"].sum()):,} ({feature_data["label"].mean():.2%})')
     lines.append(f'负样本数: {int((feature_data["label"] == 0).sum()):,}')
     lines.append('')
     lines.append('早期观测与最终播放量关系:')
     lines.append(f'  首次观测播放量 / 最终播放量 中位数: {first_ratio.median():.2%}')
-    lines.append(f'  24小时播放量 / 最终播放量 中位数: {window_ratio.median():.2%}')
-    lines.append(f'  24小时播放量 / 最终播放量 P10-P90: {window_ratio.quantile(0.10):.2%} ~ {window_ratio.quantile(0.90):.2%}')
-    lines.append('  解释: 该数据集的首次观测通常已经接近最终累计播放量，因此模型排序能力很高，但不能等同于真正从零冷启动提前预测。')
+    lines.append(f'  {metadata["early_hours"]}小时播放量 / 最终播放量 中位数: {window_ratio.median():.2%}')
+    lines.append(f'  {metadata["early_hours"]}小时播放量 / 最终播放量 P10-P90: {window_ratio.quantile(0.10):.2%} ~ {window_ratio.quantile(0.90):.2%}')
+    lines.append('  解释: 首次观测播放量已接近最终累计播放量，因此本实验主动移除播放绝对值，仅保留增长率、互动比例等趋势形状特征。')
     lines.append('')
     lines.append('随机分层切分:')
     lines.append(f'  训练集: {len(random_parts[0]):,} 条, 爆款率 {random_parts[0]["label"].mean():.2%}')
@@ -199,7 +199,7 @@ def _build_report(processed, feature_data, comparison, metadata, random_parts, t
     return '\n'.join(lines)
 
 
-def run_bilibili_timeseries_validation(json_path=DEFAULT_JSON_PATH, early_hours=24):
+def run_bilibili_timeseries_validation(json_path=DEFAULT_JSON_PATH, early_hours=1):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     raw = load_bilibili_timeseries_json(json_path)
@@ -221,7 +221,7 @@ def run_bilibili_timeseries_validation(json_path=DEFAULT_JSON_PATH, early_hours=
 
     feature_output = feature_data[['bilibili_id', 'uid', 'start_time', 'label'] + feature_cols]
     feature_output.to_csv(
-        os.path.join(OUTPUT_DIR, 'bilibili_timeseries_features_24h.csv'),
+        os.path.join(OUTPUT_DIR, f'bilibili_timeseries_features_{int(early_hours)}h_ratio.csv'),
         index=False,
         encoding='utf-8-sig',
     )
