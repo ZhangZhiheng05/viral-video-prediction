@@ -6,7 +6,6 @@
 3. XGBoost 模型训练 (可选)
 4. 模型评估 (Accuracy, Precision, Recall, F1, ROC-AUC, 混淆矩阵)
 5. 模型效果对比
-6. 使用 B站实时数据验证模型
 """
 import pandas as pd
 import numpy as np
@@ -33,8 +32,8 @@ def prepare_train_test(X, y, test_size=0.2, random_state=42, original_df=None, s
         y: 标签
         test_size: 测试集比例
         random_state: 随机种子
-        original_df: 原始DataFrame，用于修正UP主特征泄露（含 channel_title/author 列）
-        source: 'youtube' 或 'bilibili'
+        original_df: 原始DataFrame，用于修正UP主特征泄露（含 channel_title 列）
+        source: 数据来源
     返回:
         X_train, X_test, y_train, y_test, scaler, feature_names
     """
@@ -288,57 +287,6 @@ def train_xgboost(X_train, y_train, X_test, y_test, cv_folds=5):
     return metrics
 
 
-def validate_on_bilibili(model, scaler, bilibili_features, bilibili_labels,
-                         model_name="Model"):
-    """
-    使用 B站实时数据验证模型泛化能力
-    这是本项目的核心创新点
-    参数:
-        model: 训练好的模型
-        scaler: 标准化器
-        bilibili_features: B站特征矩阵
-        bilibili_labels: B站标签
-        model_name: 模型名称
-    返回:
-        dict: 评估指标
-    """
-    if bilibili_features is None or bilibili_labels is None:
-        print("未提供B站验证数据，跳过跨平台验证")
-        return None
-
-    print(f"\n{'='*60}")
-    print(f"跨平台验证: {model_name} 在 B站数据上的表现")
-    print(f"{'='*60}")
-
-    X_bl_scaled = scaler.transform(bilibili_features)
-    y_bl_pred = model.predict(X_bl_scaled)
-    y_bl_prob = model.predict_proba(X_bl_scaled)[:, 1]
-
-    metrics_bl = {
-        '模型名称': f"{model_name} (B站验证)",
-        '准确率 (Accuracy)': accuracy_score(bilibili_labels, y_bl_pred),
-        '精确率 (Precision)': precision_score(bilibili_labels, y_bl_pred, zero_division=0),
-        '召回率 (Recall)': recall_score(bilibili_labels, y_bl_pred, zero_division=0),
-        'F1分数 (F1-Score)': f1_score(bilibili_labels, y_bl_pred, zero_division=0),
-        'ROC-AUC': roc_auc_score(bilibili_labels, y_bl_prob),
-        '混淆矩阵': confusion_matrix(bilibili_labels, y_bl_pred),
-        '预测概率': y_bl_prob,
-        '预测标签': y_bl_pred,
-        '真实标签': bilibili_labels.values
-    }
-
-    print(f"  准确率 (Accuracy):  {metrics_bl['准确率 (Accuracy)']:.4f}")
-    print(f"  精确率 (Precision): {metrics_bl['精确率 (Precision)']:.4f}")
-    print(f"  召回率 (Recall):    {metrics_bl['召回率 (Recall)']:.4f}")
-    print(f"  F1分数 (F1-Score):  {metrics_bl['F1分数 (F1-Score)']:.4f}")
-    print(f"  ROC-AUC:            {metrics_bl['ROC-AUC']:.4f}")
-
-    cm = metrics_bl['混淆矩阵']
-    print(f"  混淆矩阵: TN={cm[0][0]}, FP={cm[0][1]}, FN={cm[1][0]}, TP={cm[1][1]}")
-
-    return metrics_bl
-
-
 def compare_models(metrics_list):
     """
     比较所有模型的效果
@@ -386,7 +334,7 @@ def run_model_pipeline(X, y, feature_names=None, original_df=None, source='youtu
         y: 标签
         feature_names: 特征名列表
         original_df: 原始DataFrame，用于修正UP主特征泄露
-        source: 'youtube' 或 'bilibili'
+        source: 数据来源
     """
     all_metrics = []
 
@@ -401,10 +349,6 @@ def run_model_pipeline(X, y, feature_names=None, original_df=None, source='youtu
     )
     if feature_names is None and returned_feature_names is not None:
         feature_names = returned_feature_names
-
-    # 保存列名信息到X中 (用于特征重要性显示)
-    if feature_names is not None:
-        pass  # feature_names 信息保存在返回结果中
 
     # 2. 训练各模型
     lr_metrics = train_logistic_regression(X_train, y_train, X_test, y_test)

@@ -19,6 +19,7 @@ env/
 Thumbs.db
 *.swp
 *.swo
+*.bak
 
 # Large raw datasets and generated intermediates
 youtube/
@@ -43,4 +44,5 @@ project/create_presentation.py
 project/create_user_ppt_optimized.py
 project/create_detailed_ppt.py
 project/rewrite_undergraduate_paper.py
+project/output/fix_youtube_figure.py
 project/output/论文分析内容参考.txt

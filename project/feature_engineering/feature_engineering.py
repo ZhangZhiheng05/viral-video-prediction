@@ -2,7 +2,7 @@
 特征工程模块 (无数据泄露版本)
 功能：
 1. 文本特征 - 标题长度、关键词、TF-IDF、情感分析、标签数量、描述长度等
-2. 作者特征 - 频道影响力、粉丝数、历史投稿量、历史平均播放量、历史爆款率等
+2. 作者特征 - 频道影响力、历史出现频次等
 3. 时间特征 - 发布时间小时、星期几、是否深夜、是否周末
 4. 热点关键词特征 - 爆款高频词命中数
 5. 类别特征 - 视频分类编码
@@ -15,8 +15,6 @@ import pandas as pd
 import numpy as np
 import re
 import os
-import json
-from datetime import datetime
 from sklearn.feature_extraction.text import TfidfVectorizer, CountVectorizer
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 
@@ -333,89 +331,26 @@ def extract_time_features(df, time_col='publish_time'):
     return features
 
 
-def extract_author_features(df, author_name_col='channel_title',
-                            fans_col=None, archive_col=None,
-                            following_col=None, source='youtube'):
+def extract_author_features(df, author_name_col='channel_title'):
     """
     提取作者/频道特征 - 视频发布时即可获得
 
-    跨平台统一特征名:
-      author_influence      - 作者影响力 (YouTube:上热门频次, B站:粉丝数)
-      author_content_volume - 作者内容量 (B站:投稿量)
+    特征:
+      author_influence      - 作者影响力 (上热门频次)
       author_name_len       - 作者名长度
       author_video_count    - 历史视频数
       author_is_top         - 是否头部作者 (前10%)
-
-    注意: author_avg_views 和 author_viral_rate 已移除
-    原因: 由 views/label 计算而来, 存在标签泄露
-    替代: author_influence + author_video_count 间接反映
     """
     features = pd.DataFrame(index=df.index)
 
     if author_name_col in df.columns:
         features['author_name_len'] = df[author_name_col].fillna('').apply(len)
-
-    if source == 'youtube':
-        if author_name_col in df.columns:
-            channel_counts = df[author_name_col].value_counts()
-            trending_count = df[author_name_col].map(channel_counts)
-
-            features['author_influence'] = np.log1p(trending_count)
-            features['author_video_count'] = trending_count
-
+        channel_counts = df[author_name_col].value_counts()
+        trending_count = df[author_name_col].map(channel_counts)
+        features['author_influence'] = np.log1p(trending_count)
+        features['author_video_count'] = trending_count
         threshold = features['author_influence'].quantile(0.90)
         features['author_is_top'] = (features['author_influence'] >= threshold).astype(int)
-
-    elif source == 'bilibili':
-        if fans_col and fans_col in df.columns:
-            fans = pd.to_numeric(df[fans_col], errors='coerce').fillna(0)
-            features['author_influence'] = np.log1p(fans)
-
-        if archive_col and archive_col in df.columns:
-            archive = pd.to_numeric(df[archive_col], errors='coerce').fillna(0)
-            features['author_content_volume'] = np.log1p(archive)
-            features['author_video_count'] = archive
-
-        if following_col and following_col in df.columns:
-            following = pd.to_numeric(df[following_col], errors='coerce').fillna(0)
-            features['author_following_log'] = np.log1p(following)
-
-        # 历史平均播放量和历史爆款率已移除 (标签泄露)
-        # 这些信息由 author_influence 间接反映
-
-        # 是否头部作者
-        threshold = features['author_influence'].quantile(0.90)
-        features['author_is_top'] = (features['author_influence'] >= threshold).astype(int)
-
-    return features
-
-
-def extract_video_meta_features(df, duration_col=None, cover_col=None):
-    """
-    提取视频元数据特征 - 发布前即可获得
-    参数:
-        df: DataFrame
-        duration_col: 时长列名
-        cover_col: 是否有封面列名
-    返回:
-        pd.DataFrame: 元数据特征
-    """
-    features = pd.DataFrame(index=df.index)
-
-    if duration_col and duration_col in df.columns:
-        features['duration_seconds'] = pd.to_numeric(
-            df[duration_col], errors='coerce').fillna(0)
-
-        # 视频类型分类: 短视频(<60s), 中视频(60-600s), 长视频(>600s)
-        features['is_short_video'] = (features['duration_seconds'] < 60).astype(int)
-        features['is_long_video'] = (features['duration_seconds'] > 600).astype(int)
-
-        # 时长取对数
-        features['duration_log'] = np.log1p(features['duration_seconds'])
-
-    if cover_col and cover_col in df.columns:
-        features['has_cover'] = pd.to_numeric(
-            df[cover_col], errors='coerce').fillna(0).astype(int)
 
     return features
 
@@ -494,10 +429,7 @@ def extract_tfidf_features(df, text_col='title', max_features=100, stop_words=No
 def define_label(df, views_col='views', threshold_percentile=80,
                  group_col='country'):
     """
-    定义爆款潜力标签。
-    YouTube多国家数据优先采用国家内播放量前20%作为爆款潜力标签，
-    避免大市场国家因绝对播放量更高而天然占优。
-    B站等无country字段数据采用全局前20%。
+    定义爆款潜力标签。YouTube多国家数据按国家内播放量前20%定义。
     """
     if group_col in df.columns and df[group_col].nunique(dropna=True) > 1:
         thresholds = df.groupby(group_col)[views_col].transform(
@@ -519,107 +451,6 @@ def define_label(df, views_col='views', threshold_percentile=80,
     print(f"爆款视频: {label.sum():,} 条 ({label.mean()*100:.1f}%)")
     print(f"非爆款视频: {(label == 0).sum():,} 条 ({(1-label.mean())*100:.1f}%)")
     return label
-
-
-def define_bilibili_viral_label(df, views_col='final_view_count', threshold_percentile=80):
-    """基于最终播放量分位数定义 B站时间序列爆款标签。"""
-    threshold = df[views_col].quantile(threshold_percentile / 100.0)
-    label = (df[views_col] >= threshold).astype(int)
-    print(f"B站时间序列爆款阈值: {threshold:,.0f} 次播放")
-    print(f"爆款视频: {label.sum():,} 条 ({label.mean()*100:.1f}%)")
-    print(f"非爆款视频: {(label == 0).sum():,} 条 ({(1-label.mean())*100:.1f}%)")
-    return label, threshold
-
-
-def _load_series(value):
-    if isinstance(value, str):
-        return [float(v) for v in json.loads(value)]
-    if isinstance(value, list):
-        return [float(v) for v in value]
-    return []
-
-
-def _value_at_or_before(times, values, cutoff):
-    valid = [(t, v) for t, v in zip(times, values) if t <= cutoff]
-    if not valid:
-        return values[0]
-    return valid[-1][1]
-
-
-def _window_velocity(times, values, start, end):
-    if end <= start:
-        return 0.0
-    start_value = _value_at_or_before(times, values, start)
-    end_value = _value_at_or_before(times, values, end)
-    return max(end_value - start_value, 0.0) / ((end - start) / 3600.0)
-
-
-def run_bilibili_timeseries_feature_engineering(df, early_hours=1, threshold_percentile=80):
-    """使用早期增长形状和互动比例预测最终是否爆款，避免直接使用播放绝对值。"""
-    rows = []
-    valid_indices = []
-    window_seconds = early_hours * 3600
-    suffix = f"{int(early_hours)}h" if float(early_hours).is_integer() else f"{early_hours}h"
-
-    for idx, row in df.iterrows():
-        times = _load_series(row['time_series'])
-        views = _load_series(row['view_series'])
-        danmaku = _load_series(row['danmaku_series'])
-        replies = _load_series(row['reply_series'])
-        length = min(len(times), len(views), len(danmaku), len(replies))
-        if length < 2:
-            continue
-
-        times = times[:length]
-        views = views[:length]
-        danmaku = danmaku[:length]
-        replies = replies[:length]
-        start = times[0]
-        cutoff = start + window_seconds
-        if times[-1] < cutoff:
-            continue
-
-        first_view = views[0]
-        first_danmaku = danmaku[0]
-        first_reply = replies[0]
-        view_at_window = _value_at_or_before(times, views, cutoff)
-        danmaku_at_window = _value_at_or_before(times, danmaku, cutoff)
-        reply_at_window = _value_at_or_before(times, replies, cutoff)
-        view_delta = max(view_at_window - first_view, 0.0)
-        danmaku_delta = max(danmaku_at_window - first_danmaku, 0.0)
-        reply_delta = max(reply_at_window - first_reply, 0.0)
-        half = start + window_seconds / 2
-        first_half_velocity = _window_velocity(times, views, start, half)
-        second_half_velocity = _window_velocity(times, views, half, cutoff)
-        early_points = sum(1 for t in times if t <= cutoff)
-        publish_dt = datetime.fromtimestamp(start)
-
-        rows.append({
-            f'view_growth_rate_{suffix}': view_delta / (first_view + 1),
-            f'danmaku_growth_rate_{suffix}': danmaku_delta / (first_danmaku + 1),
-            f'reply_growth_rate_{suffix}': reply_delta / (first_reply + 1),
-            f'view_velocity_change_rate_{suffix}': (second_half_velocity - first_half_velocity) / (first_half_velocity + 1),
-            f'danmaku_view_ratio_{suffix}': danmaku_at_window / (view_at_window + 1),
-            f'reply_view_ratio_{suffix}': reply_at_window / (view_at_window + 1),
-            f'reply_danmaku_ratio_{suffix}': reply_at_window / (danmaku_at_window + 1),
-            f'interaction_growth_per_view_growth_{suffix}': (danmaku_delta + reply_delta) / (view_delta + 1),
-            'early_observation_points': early_points,
-            'start_hour': publish_dt.hour,
-            'start_dayofweek': publish_dt.weekday(),
-            'start_is_weekend': int(publish_dt.weekday() >= 5),
-            'start_is_prime_time': int(18 <= publish_dt.hour <= 23),
-        })
-        valid_indices.append(idx)
-
-    features = pd.DataFrame(rows, index=valid_indices).fillna(0).replace([np.inf, -np.inf], 0)
-    aligned_df = df.loc[valid_indices].copy()
-    labels, threshold = define_bilibili_viral_label(
-        aligned_df, threshold_percentile=threshold_percentile
-    )
-    labels.index = features.index
-    print(f"B站时间序列特征矩阵: {features.shape[0]} 行 x {features.shape[1]} 列")
-    print("非泄露特征方案: 不使用 views_at_window、log_views、views_per_hour 等播放绝对规模特征")
-    return features, labels, {'viral_threshold': threshold, 'early_hours': early_hours, 'feature_policy': 'ratio_only_no_absolute_views'}
 
 
 def build_feature_matrix(*feature_dfs):
@@ -645,26 +476,21 @@ def build_feature_matrix(*feature_dfs):
     return feature_matrix
 
 
-def run_feature_engineering(df, source='youtube', use_tfidf=True,
+def run_feature_engineering(df, use_tfidf=True,
                             tfidf_max_features=80):
     """
     一键运行所有特征工程 (无数据泄露版本)
     参数:
-        df: 清洗后的 DataFrame
-        source: 数据来源 ('youtube' 或 'bilibili')
+        df: 清洗后的 YouTube DataFrame
         use_tfidf: 是否使用 TF-IDF
         tfidf_max_features: TF-IDF 最大特征数
     返回:
         feature_matrix: 完整特征矩阵
         label: 标签序列
         feature_objects: 包含各种转换器的字典
-
-    注意: author_viral_rate 和 author_avg_views 被移除
-    因为它们由 label(views) 计算而来, 存在标签泄露
-    author_influence 和 author_video_count 间接反映了这些信息
     """
     print("=" * 60)
-    print(f"特征工程开始 [数据来源: {source}]")
+    print("特征工程开始 [YouTube]")
     print("=" * 60)
     print("设计原则: 仅使用视频发布时可获取的特征，无数据泄露")
 
@@ -699,28 +525,10 @@ def run_feature_engineering(df, source='youtube', use_tfidf=True,
         feature_objects.update(label_encoder)
     print(f"  类别/国家特征: {cat_features.shape[1]} 个")
 
-    # 6. 作者/频道特征 (纯发布前特征, 无标签泄露)
+    # 6. 作者/频道特征
     print("[6/6] 提取作者特征...")
-    if source == 'bilibili':
-        author_features = extract_author_features(
-            df, author_name_col='author',
-            fans_col='author_fans',
-            archive_col='author_archive_count',
-            following_col='author_following',
-            source='bilibili'
-        )
-        meta_features = extract_video_meta_features(
-            df, duration_col='duration', cover_col='has_cover'
-        )
-    else:
-        author_features = extract_author_features(
-            df, author_name_col='channel_title', source='youtube'
-        )
-        meta_features = None
-
+    author_features = extract_author_features(df, author_name_col='channel_title')
     print(f"  作者特征: {author_features.shape[1]} 个")
-    if meta_features is not None:
-        print(f"  元数据特征: {meta_features.shape[1]} 个")
 
     # 7. TF-IDF
     tfidf_features = None
@@ -735,8 +543,7 @@ def run_feature_engineering(df, source='youtube', use_tfidf=True,
     print("\n拼接特征矩阵...")
     feature_matrix = build_feature_matrix(
         text_features, sent_features, trending_features,
-        time_features, cat_features, author_features,
-        meta_features, tfidf_features
+        time_features, cat_features, author_features, tfidf_features
     )
 
     # 9. 定义标签
@@ -753,8 +560,6 @@ def run_feature_engineering(df, source='youtube', use_tfidf=True,
     print(f"  时间特征:      {time_features.shape[1]} 维")
     print(f"  类别/国家特征: {cat_features.shape[1]} 维")
     print(f"  作者特征:      {author_features.shape[1]} 维")
-    if meta_features is not None:
-        print(f"  元数据特征:    {meta_features.shape[1]} 维")
     if tfidf_features is not None:
         print(f"  TF-IDF特征:    {tfidf_features.shape[1]} 维")
     print(f"  ────────────────────")
@@ -772,7 +577,7 @@ if __name__ == "__main__":
     if os.path.exists(yt_path):
         df = pd.read_csv(yt_path)
         print(f"加载 YouTube 数据: {len(df)} 条")
-        X, y, objects = run_feature_engineering(df, source='youtube',
+        X, y, objects = run_feature_engineering(df,
                                                  use_tfidf=True,
                                                  tfidf_max_features=80)
         result = X.copy()

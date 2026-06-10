@@ -3,7 +3,7 @@
 功能：
 1. 数据分析图 (分类分布、播放量分布、时间热力图、词云、散点图)
 2. 模型分析图 (ROC曲线、混淆矩阵、特征重要性、模型对比)
-3. 趋势分析图 (热门视频时间趋势、B站预测结果图、跨平台对比)
+3. 趋势分析图 (热门视频时间趋势)
 """
 import pandas as pd
 import numpy as np
@@ -338,23 +338,7 @@ def plot_author_vs_viral(df, label_col='label', source='YouTube'):
                      ha='center', fontsize=8)
 
     # 子图2: 作者影响力 vs 爆款率
-    if source_key == 'bilibili' and 'author_fans' in df.columns:
-        fans = pd.to_numeric(df['author_fans'], errors='coerce').fillna(0)
-        fans_bins = pd.cut(fans, bins=[0, 100, 1000, 10000, 100000, 1000000, float('inf')],
-                           labels=['0-100', '100-1K', '1K-1W', '1W-10W', '10W-100W', '100W+'])
-        df_fb = pd.DataFrame({'fans_group': fans_bins, 'label': label})
-        fb_stats = df_fb.groupby('fans_group').agg(爆款率=('label', 'mean')).reset_index()
-        axes[1].bar(range(len(fb_stats)), fb_stats['爆款率'].values * 100,
-                    color='coral', edgecolor='white')
-        axes[1].set_xticks(range(len(fb_stats)))
-        axes[1].set_xticklabels(fb_stats['fans_group'].values, rotation=45)
-        axes[1].set_xlabel('UP主粉丝数', fontsize=10)
-        axes[1].set_ylabel('爆款率 (%)', fontsize=10)
-        axes[1].set_title('粉丝数 vs 爆款率', fontsize=12, fontweight='bold')
-        for i, row in fb_stats.iterrows():
-            axes[1].text(i, row['爆款率'] * 100 + 0.5, f"{row['爆款率']*100:.1f}%",
-                         ha='center', fontsize=8)
-    elif source_key == 'youtube' and 'channel_title' in df.columns:
+    if source_key == 'youtube' and 'channel_title' in df.columns:
         channel_counts = df[author_col].value_counts()
         trending = df[author_col].map(channel_counts)
         trending_bins = pd.cut(trending, bins=[0, 1, 2, 5, 10, 20, 50, float('inf')],
@@ -373,10 +357,7 @@ def plot_author_vs_viral(df, label_col='label', source='YouTube'):
                          ha='center', fontsize=8)
 
     # 子图3: 头部UP主 vs 普通UP主爆款率对比
-    if source_key == 'bilibili' and 'author_fans' in df.columns:
-        fans = pd.to_numeric(df['author_fans'], errors='coerce').fillna(0)
-        is_top = (fans >= fans.quantile(0.90)).astype(int)
-    elif source_key == 'youtube' and 'channel_title' in df.columns:
+    if source_key == 'youtube' and 'channel_title' in df.columns:
         channel_counts = df[author_col].value_counts()
         trending = df[author_col].map(channel_counts)
         is_top = (trending >= trending.quantile(0.90)).astype(int)
@@ -737,92 +718,6 @@ def plot_trending_over_time(df, date_col='trending_date_dt', source='YouTube'):
     print(f"已保存: {save_path}")
 
 
-def plot_bilibili_prediction_results(bilibili_metrics):
-    """B站验证结果可视化"""
-    set_style()
-    if bilibili_metrics is None:
-        return
-
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-
-    # 混淆矩阵
-    cm = bilibili_metrics['混淆矩阵']
-    sns.heatmap(cm, annot=True, fmt='d', cmap='Oranges',
-                xticklabels=['预测非爆款', '预测爆款'],
-                yticklabels=['实际非爆款', '实际爆款'],
-                cbar_kws={'label': '数量'}, ax=axes[0])
-    axes[0].set_title('B站数据验证 - 混淆矩阵', fontsize=13, fontweight='bold')
-
-    # 预测概率分布
-    y_prob = bilibili_metrics['预测概率']
-    y_true = bilibili_metrics['真实标签']
-
-    viral_probs = y_prob[y_true == 1]
-    non_viral_probs = y_prob[y_true == 0]
-
-    axes[1].hist(non_viral_probs, bins=30, alpha=0.6, label='实际非爆款',
-                 color='steelblue', edgecolor='white')
-    axes[1].hist(viral_probs, bins=30, alpha=0.6, label='实际爆款',
-                 color='coral', edgecolor='white')
-    axes[1].axvline(0.5, color='red', linestyle='--', linewidth=1.5,
-                    label='决策阈值 (0.5)')
-    axes[1].set_xlabel('预测为爆款的概率', fontsize=11)
-    axes[1].set_ylabel('视频数量', fontsize=11)
-    axes[1].set_title('B站数据 - 预测概率分布', fontsize=13, fontweight='bold')
-    axes[1].legend(fontsize=9)
-
-    fig.tight_layout()
-    save_path = os.path.join(get_output_dir(), 'bilibili_validation.png')
-    fig.savefig(save_path)
-    plt.close(fig)
-    print(f"已保存: {save_path}")
-
-
-def plot_cross_platform_comparison(youtube_metrics, bilibili_metrics):
-    """YouTube训练 vs B站验证 效果对比图"""
-    set_style()  # Removed duplicate space
-    if bilibili_metrics is None:
-        return
-
-    metrics_names = ['Accuracy', 'Precision', 'Recall', 'F1-Score', 'ROC-AUC']
-    yt_values = [youtube_metrics[m] for m in [
-        '准确率 (Accuracy)', '精确率 (Precision)', '召回率 (Recall)',
-        'F1分数 (F1-Score)', 'ROC-AUC']]
-    bl_values = [bilibili_metrics[m] for m in [
-        '准确率 (Accuracy)', '精确率 (Precision)', '召回率 (Recall)',
-        'F1分数 (F1-Score)', 'ROC-AUC']]
-
-    fig, ax = plt.subplots(figsize=(10, 6))
-    x = np.arange(len(metrics_names))
-    width = 0.35
-
-    bars1 = ax.bar(x - width / 2, yt_values, width, label='YouTube 测试集',
-                   color='steelblue', alpha=0.85)
-    bars2 = ax.bar(x + width / 2, bl_values, width, label='B站 验证集',
-                   color='coral', alpha=0.85)
-
-    ax.set_ylabel('分数', fontsize=12)
-    ax.set_title('跨平台模型泛化能力对比 (YouTube → B站)', fontsize=14, fontweight='bold')
-    ax.set_xticks(x)
-    ax.set_xticklabels(metrics_names, fontsize=11)
-    ax.legend(fontsize=10, loc='lower right')
-    ax.set_ylim([0, 1.05])
-    ax.grid(True, alpha=0.3, axis='y')
-
-    for bar, val in zip(bars1, yt_values):
-        ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.01,
-                f'{val:.3f}', ha='center', fontsize=8)
-    for bar, val in zip(bars2, bl_values):
-        ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.01,
-                f'{val:.3f}', ha='center', fontsize=8)
-
-    fig.tight_layout()
-    save_path = os.path.join(get_output_dir(), 'cross_platform_comparison.png')
-    fig.savefig(save_path)
-    plt.close(fig)
-    print(f"已保存: {save_path}")
-
-
 def plot_category_viral_rate(df, cat_col='category_name', label_col='label',
                              min_count=30, source='YouTube'):
     """不同分类的爆款概率分析"""
@@ -857,15 +752,12 @@ def plot_category_viral_rate(df, cat_col='category_name', label_col='label',
     print(f"已保存: {save_path}")
 
 
-def generate_all_plots(df_yt, df_bl=None, model_results=None,
-                       bilibili_metrics=None):
+def generate_all_plots(df_yt, model_results=None):
     """
     一键生成所有图表
     参数:
         df_yt: YouTube 清洗后数据
-        df_bl: B站清洗后数据
         model_results: 模型训练结果字典
-        bilibili_metrics: B站验证指标
     """
     print("\n" + "=" * 60)
     print("开始生成可视化图表")
@@ -909,15 +801,6 @@ def generate_all_plots(df_yt, df_bl=None, model_results=None,
         except Exception as e:
             print(f"情感分析图生成失败: {e}")
 
-    # B站图表
-    if df_bl is not None and len(df_bl) > 0:
-        print("\n[B站数据分析图]")
-        plot_category_distribution(df_bl, source='B站')
-        plot_views_distribution(df_bl, source='B站')
-        if 'publish_time' in df_bl.columns:
-            plot_publish_time_heatmap(df_bl, source='B站')
-            plot_hourly_publish_pattern(df_bl, source='B站')
-
     # === 模型分析图 ===
     if model_results is not None:
         print("\n[模型分析图]")
@@ -936,16 +819,6 @@ def generate_all_plots(df_yt, df_bl=None, model_results=None,
         if comparison is not None:
             plot_model_comparison(comparison)
 
-    # === 趋势分析图 ===
-    if bilibili_metrics is not None:
-        print("\n[趋势分析图]")
-        plot_bilibili_prediction_results(bilibili_metrics)
-
-        # 找到对应的 YouTube 模型指标做对比
-        if all_metrics:
-            yt_test_metrics = all_metrics[0]  # 第一个模型的YouTube测试结果
-            plot_cross_platform_comparison(yt_test_metrics, bilibili_metrics)
-
     # 时间趋势
     if 'trending_date_dt' in df_yt.columns:
         plot_trending_over_time(df_yt, source='YouTube')
@@ -959,15 +832,13 @@ if __name__ == "__main__":
     OUTPUT_DIR = os.path.join(BASE_DIR, "output")
 
     yt_path = os.path.join(OUTPUT_DIR, "youtube_processed.csv")
-    bl_path = os.path.join(OUTPUT_DIR, "bilibili_processed.csv")
     features_path = os.path.join(OUTPUT_DIR, "features_labeled.csv")
 
     df_yt = pd.read_csv(yt_path) if os.path.exists(yt_path) else pd.DataFrame()
-    df_bl = pd.read_csv(bl_path) if os.path.exists(bl_path) else None
 
     if os.path.exists(features_path):
         df_f = pd.read_csv(features_path)
         if 'label' in df_f.columns:
             df_yt['label'] = df_f['label'].values
 
-    generate_all_plots(df_yt, df_bl)
+    generate_all_plots(df_yt)
